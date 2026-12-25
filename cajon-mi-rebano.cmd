@@ -1,5 +1,5 @@
 @echo off
-title Cajon monedero - Mi Rebano
+title Impresora y cajon - Mi Rebano
 set "YO=%~f0"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:YO); $a=$t.IndexOf('#INSTALA'+'#'); $b=$t.LastIndexOf('#PROGRAMA'+'#'); Invoke-Expression $t.Substring($a,$b-$a)"
 echo.
@@ -16,12 +16,12 @@ try {
   $l=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'Cajon Mi Rebano.lnk'))
   $l.TargetPath=(Get-Command powershell.exe).Source; $l.Arguments=$a; $l.WindowStyle=7; $l.Save()
   Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden
-  Write-Host ''; Write-Host '  Listo. El programa del cajon quedo instalado y arranca solo con Windows.' -ForegroundColor Green
-  Write-Host '  Vuelve al punto de venta: Configuracion, Cajon monedero, Conectar.'
+  Write-Host ''; Write-Host '  Listo. El programa de la impresora y el cajon quedo instalado y arranca solo con Windows.' -ForegroundColor Green
+  Write-Host '  Vuelve al punto de venta: Configuracion, Impresora y cajon, Conectar.'
 } catch { Write-Host ''; Write-Host ('  No se pudo instalar: '+$_.Exception.Message) -ForegroundColor Red }
 #PROGRAMA#
-# Cajon monedero - Veterinaria Mi Rebano
-# Atiende solo en este computador (localhost) y solo al punto de venta. Lo unico que hace es abrir el cajon.
+# Impresora de tirillas y cajon monedero - Veterinaria Mi Rebano (version 2)
+# Atiende solo en este computador (localhost) y solo al punto de venta. Imprime las tirillas y abre el cajon.
 param([int]$Puerto = 17890)
 $ErrorActionPreference = 'Stop'
 $Origen = 'https://zamoraejairo-star.github.io'
@@ -43,11 +43,13 @@ namespace MiRebano {
     static Exception Falla(string paso) { return new Exception(paso + ". Codigo de Windows " + Marshal.GetLastWin32Error()); }
     public static void Abrir(string impresora) {
       // ESC p: pulso a las dos salidas posibles del cajon
-      byte[] b = new byte[] { 0x1B, 0x70, 0x00, 0x19, 0xFA, 0x1B, 0x70, 0x01, 0x19, 0xFA };
+      Enviar(impresora, "Abrir cajon", new byte[] { 0x1B, 0x70, 0x00, 0x19, 0xFA, 0x1B, 0x70, 0x01, 0x19, 0xFA });
+    }
+    public static void Enviar(string impresora, string nombre, byte[] b) {
       IntPtr h; int e;
       if (!OpenPrinter(impresora, out h, IntPtr.Zero)) throw Falla("No se pudo usar la impresora");
       try {
-        DOC d = new DOC(); d.Nombre = "Abrir cajon"; d.Salida = null; d.Tipo = "RAW";
+        DOC d = new DOC(); d.Nombre = nombre; d.Salida = null; d.Tipo = "RAW";
         if (StartDocPrinter(h, 1, ref d) == 0) throw Falla("La impresora no acepto la orden");
         try {
           if (!StartPagePrinter(h)) throw Falla("La impresora no acepto la orden");
@@ -63,6 +65,7 @@ namespace MiRebano {
 if (-not (Get-Command Ver-Impresoras -ErrorAction SilentlyContinue)) {
   function Ver-Impresoras { @(Get-CimInstance Win32_Printer | ForEach-Object { @{ nombre = [string]$_.Name; principal = [bool]$_.Default } }) }
   function Abrir-Cajon($n) { [MiRebano.Cajon]::Abrir($n) }
+  function Imprimir-Tirilla($n, $b) { [MiRebano.Cajon]::Enviar($n, 'Tirilla Mi Rebano', $b) }
 }
 $s = New-Object System.Net.HttpListener
 $s.Prefixes.Add("http://localhost:$Puerto/")
@@ -77,12 +80,16 @@ while ($s.IsListening) {
       $r.Headers.Add('Access-Control-Allow-Headers', 'content-type')
       $r.Headers.Add('Access-Control-Allow-Private-Network', 'true')
       if ($q.HttpMethod -eq 'OPTIONS') { }
-      elseif ($q.HttpMethod -eq 'POST' -and $q.Url.AbsolutePath -eq '/impresoras') { $o.impresoras = @(Ver-Impresoras) }
-      elseif ($q.HttpMethod -eq 'POST' -and $q.Url.AbsolutePath -eq '/abrir') {
+      elseif ($q.HttpMethod -eq 'POST' -and $q.Url.AbsolutePath -eq '/impresoras') { $o.version = 2; $o.impresoras = @(Ver-Impresoras) }
+      elseif ($q.HttpMethod -eq 'POST' -and @('/abrir', '/imprimir') -contains $q.Url.AbsolutePath) {
         $l = New-Object System.IO.StreamReader($q.InputStream, [Text.Encoding]::UTF8)
-        $n = [string]($l.ReadToEnd() | ConvertFrom-Json).impresora
+        $j = $l.ReadToEnd() | ConvertFrom-Json; $n = [string]$j.impresora
         if (@(Ver-Impresoras | ForEach-Object { $_.nombre }) -notcontains $n) { $cod = 404; $o = @{ error = 'No se encuentra la impresora ' + $n } }
-        else { Abrir-Cajon $n }
+        elseif ($q.Url.AbsolutePath -eq '/abrir') { Abrir-Cajon $n }
+        else {
+          $d = [Convert]::FromBase64String([string]$j.datos)
+          if ($d.Length -lt 8 -or $d.Length -gt 2000000) { $cod = 400; $o = @{ error = 'La tirilla llego incompleta' } } else { Imprimir-Tirilla $n $d }
+        }
       }
       else { $cod = 404; $o = @{ error = 'No existe' } }
     }
